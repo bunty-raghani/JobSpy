@@ -503,6 +503,7 @@ def list_filter_options(
             "glassdoor",
             "hellowork",
             "indeed",
+            "instahyre",
             "naukri",
             "seek",
             "zip_recruiter",
