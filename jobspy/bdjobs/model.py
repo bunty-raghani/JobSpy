@@ -13,6 +13,7 @@ class Job(BaseModel):
     logoUrl: str | None
     Vacancies: int | None
     experience: str | None
+    eduRec: str | None = None
 
 
 class JobSearch(BaseModel):

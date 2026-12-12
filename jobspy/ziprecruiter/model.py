@@ -74,6 +74,8 @@ class Job(BaseModel):
     rawCanonicalZipJobPageUrl: str
     locationTypes: list[LocationType]
     pay: Pay
+    # Raw EducationExpectations dict (numeric levels; parsed in __init__).
+    education: dict[str, object] | None = None
 
 
 class JobSearch(BaseModel):
@@ -113,3 +115,8 @@ class JobDetails(BaseModel):
     rating: float | None = Field(
         default=None, validation_alias=AliasPath("breakroomCompany", "rating")
     )
+    monthsOfExperience: int | None = Field(
+        default=None, validation_alias=AliasPath("experience", "monthsOfExperience")
+    )
+    # Raw benefit dicts ({"name": "BENEFIT_TYPE_NAME_MEDICAL", ...}).
+    benefits: list[dict[str, object]] | None = None

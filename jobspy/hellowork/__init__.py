@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html as _html
 import json
 import random
 import re
@@ -13,6 +14,7 @@ from pydantic import AliasPath, BaseModel, Field
 from jobspy.hellowork.constant import (
     date_windows,
     description_headings,
+    experience_bands,
     job_type_labels,
     job_type_params,
     jobs_per_page,
@@ -20,6 +22,7 @@ from jobspy.hellowork.constant import (
     paris_time,
     pay_intervals,
     related_list,
+    telework_params,
 )
 from jobspy.model import (
     Compensation,
@@ -36,6 +39,20 @@ from jobspy.util import (
     description_fields,
     utc_date,
 )
+
+
+def _experience_bands(low: int | None, high: int | None) -> list[str]:
+    """HelloWork e-facet bands overlapping [low, high] (fresher = deb)."""
+    low = low or 0
+    if low == 0 and high == 0:
+        return ["deb"]  # exact fresher request
+    return [
+        value
+        for minimum, maximum, value in experience_bands
+        if (maximum is None or maximum >= low)
+        and (high is None or minimum <= high)
+        and not (minimum == 0 and maximum == 0)
+    ]
 
 
 class JobPosting(BaseModel):
@@ -67,17 +84,26 @@ class HelloWork(Scraper):
             if page > first_page:
                 time.sleep(random.uniform(*self.delay))
             self.log.info(f"search page: {page}")
-            try:
-                response = self.session.get(
-                    self.search_url, params=params | {"p": page}
-                )
-                check_status(response)
-                soup = BeautifulSoup(response.text, "html.parser")
-                cards = soup.select("li[data-id-storage-target=item]")
-                pager = soup.select_one("input[type=number][max]")
-                last_page = int(str(pager["max"])) if pager else page
-            except Exception as e:
-                self.fail(str(e))
+            # Retry transient failures before giving up (round 14).
+            fetched = False
+            for attempt in range(3):
+                try:
+                    response = self.session.get(
+                        self.search_url, params=params | {"p": page}
+                    )
+                    check_status(response)
+                    soup = BeautifulSoup(response.text, "html.parser")
+                    cards = soup.select("li[data-id-storage-target=item]")
+                    pager = soup.select_one("input[type=number][max]")
+                    last_page = int(str(pager["max"])) if pager else page
+                    fetched = True
+                    break
+                except Exception as e:
+                    if attempt == 2:
+                        self.fail(str(e))
+                    else:
+                        time.sleep(random.uniform(*self.delay))
+            if not fetched:
                 break
 
             new_cards = [
@@ -120,8 +146,55 @@ class HelloWork(Scraper):
             params |= job_type_params[job_type]
         elif job_type:
             self.warn(f"job_type {job_type.value} isn't supported, ignoring it")
-        if scraper_input.is_remote:
-            params["t"] = "Complet"
+        # t takes a list of telework states (probed union counts).
+        if modes := scraper_input.effective_work_modes():
+            params["t"] = [state for mode in modes for state in telework_params[mode]]
+        # e takes experience bands; repeated params OR them (round 17
+        # card-set test: 87/88 repeated-e cards inside the singles'
+        # union — bands overlap via multi-tagged jobs, which is why
+        # pager totals looked inconsistent; the comma form is garbage,
+        # 0/88). Details still refine exact range edges in
+        # _process_job when the range spans several bands.
+        if (
+            scraper_input.experience_min is not None
+            or scraper_input.experience_max is not None
+        ):
+            bands = _experience_bands(
+                scraper_input.experience_min, scraper_input.experience_max
+            )
+            if bands:
+                params["e"] = bands
+        # msa is the minimum-salary slider (annual EUR; probed 60000 cut
+        # 19522 -> 11747). so=true restricts to jobs showing a salary and
+        # only has an effect together with msa (probed), so it is sent only
+        # when undisclosed-salary jobs are not wanted. No maximum exists.
+        if scraper_input.salary_min is not None:
+            params["msa"] = int(scraper_input.salary_min)
+            if not scraper_input.salary_include_undisclosed:
+                params["so"] = "true"
+        if scraper_input.salary_max is not None:
+            self.warn("salary_max isn't supported, ignoring it")
+        # HelloWork's sector/function facets are s= and f= (probed), which
+        # map to our industry_ids/department_ids as board-specific slugs.
+        if scraper_input.industry_ids:
+            params["s"] = list(scraper_input.industry_ids)
+        if scraper_input.department_ids:
+            params["f"] = list(scraper_input.department_ids)
+        for name in (
+            "seniority",
+            "classification_ids",
+            "company_names",
+            "company_ids",
+            "deadline_within_days",
+            "company_sizes",
+            "education",
+            "organization_types",
+            "sort_by",
+            "gender",
+            "under_10_applicants",
+        ):
+            if getattr(scraper_input, name):
+                self.warn(f"{name} isn't supported, ignoring it")
         if scraper_input.easy_apply:
             self.warn("easy_apply isn't supported, ignoring it")
         return {
@@ -184,10 +257,33 @@ class HelloWork(Scraper):
             ),
             job_type=job_types or None,
             is_remote="Télétravail complet" in label,
+            work_from_home_type=(
+                "Remote"
+                if "Télétravail complet" in label
+                else "Hybrid"
+                if "partiel" in label.lower() or "occasionnel" in label.lower()
+                else None
+            ),
             **salary.model_dump(),
             company_logo=str(logo["src"]) if logo else None,
         )
-        if self.scraper_input.fetch_description:
+        # Details are also fetched when the experience range spans
+        # several bands: the native repeated-e filter is a superset
+        # (band edges), _fetch_details' experience_range refines it
+        # exactly for the generic post-filter (rounds 12+17).
+        if self.scraper_input.fetch_description or (
+            (
+                self.scraper_input.experience_min is not None
+                or self.scraper_input.experience_max is not None
+            )
+            and len(
+                _experience_bands(
+                    self.scraper_input.experience_min,
+                    self.scraper_input.experience_max,
+                )
+            )
+            != 1
+        ):
             details = self._fetch_details(job_id, job_post.job_url)
             job_post = job_post.model_copy(update=details)
         return job_post
@@ -220,6 +316,51 @@ class HelloWork(Scraper):
             min_amount=low,
             max_amount=high,
             currency="EUR" if currency == "€" else currency,
+        )
+
+    def fetch_job(self, job_id: str) -> JobPost | None:
+        """One job by id (with or without hw- prefix) or emplois URL.
+        Title from the page h1, company from the document title
+        ("… - Recrutement par <Company> | Hellowork", probed round
+        14); description/company fields via _fetch_details."""
+        match = re.search(r"/emplois/(\d+)\.html", job_id)
+        raw_id = match.group(1) if match else job_id.removeprefix("hw-")
+        if not raw_id.isdigit():
+            self.warn(f"job '{job_id}' not found")
+            return None
+        url = f"{self.base_url}/fr-fr/emplois/{raw_id}.html"
+        self.session = create_session(
+            TLSRotating(self.scraper_input.proxies), self.scraper_input
+        )
+        try:
+            response = self.session.get(url)
+            check_status(response)
+            soup = BeautifulSoup(response.text, "html.parser")
+            heading = soup.find("h1")
+            title = heading.get_text(" ", strip=True) if heading else ""
+            if not title:
+                self.warn(f"job '{job_id}' not found")
+                return None
+            company_match = re.search(
+                r"Recrutement par (.+?) \| Hellowork",
+                soup.title.get_text() if soup.title else "",
+            )
+            company = (
+                _html.unescape(company_match.group(1)).strip()
+                if company_match
+                else None
+            )
+        except Exception as e:
+            self.warn(f"job '{job_id}': {e}")
+            return None
+        details = self._fetch_details(raw_id, url)
+        return JobPost(
+            id=f"hw-{raw_id}",
+            title=title,
+            company=company,
+            job_url=url,
+        ).model_copy(
+            update={k: v for k, v in details.items() if k in JobPost.model_fields}
         )
 
     def _fetch_details(self, job_id: str, job_url: str) -> dict[str, object]:

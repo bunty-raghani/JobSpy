@@ -1,4 +1,4 @@
-from jobspy.model import CompensationInterval, Country, JobType
+from jobspy.model import CompensationInterval, Country, JobType, Seniority
 
 jobs_per_page = 100
 details_per_request = 25
@@ -15,6 +15,20 @@ job_type_codes = {
     JobType.CONTRACT: "contract",
     JobType.INTERNSHIP: "internship",
     JobType.TEMPORARY: "temporary",
+}
+
+# seniorityType values probed by returned titles (2026-12-12): director ->
+# Director-titled jobs only, executive -> VP/SVP, entrylevel -> "I"/Early
+# Career, midseniorlevel -> II/III/Senior/Staff, internship -> Co-op roles.
+# Lookalike keys (seniorityLevel, seniority, jobSeniority, ...) are ignored
+# by the board and return unfiltered results. MID and SENIOR share
+# midseniorlevel because Glassdoor has no separate senior band below director.
+seniority_codes = {
+    Seniority.NO_EXPERIENCE: "internship",
+    Seniority.ENTRY: "entrylevel",
+    Seniority.MID: "midseniorlevel",
+    Seniority.SENIOR: "midseniorlevel",
+    Seniority.EXECUTIVE: "executive",
 }
 
 pay_intervals = {
@@ -103,6 +117,9 @@ query JobSearchResultsQuery(
 
 details_alias = """
     j%s: jobView(listingId: %s, contextHolder: {queryString: "q", pageTypeEnum: SERP}) {
+        header {
+            indeedJobAttribute { yearsOfExperienceLabel educationLabel skillsLabel }
+        }
         job {
             description
         }

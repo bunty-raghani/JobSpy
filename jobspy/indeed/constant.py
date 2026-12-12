@@ -1,6 +1,47 @@
-from jobspy.model import CompensationInterval, Country, JobType
+from jobspy.model import CompensationInterval, Country, JobType, Seniority
 
 jobs_per_page = 100
+
+# Tier-1 occupation SUID roots from Indeed's official SUID reference
+# (docs.indeed.com/integration-basics/understanding-suids/reference,
+# harvested round 19). The facets query's occupations facet returns
+# empty for keyword searches (probed), so deep-pagination occupation
+# partitions use this static list; Technology (EHPW9) first as the
+# most common deep-pull slice, the rest in reference order.
+occupation_partition_keys = [
+    "EHPW9",  # Technology
+    "HY4VD",  # Architecture & Engineering
+    "MGTWW",  # Business Operations & Management
+    "67D4Z",  # Cleaning & Grounds Maintenance
+    "BCMJX",  # Community & Human Services
+    "SZ69B",  # Construction & Extraction
+    "AB5HX",  # Education & Instruction
+    "5FNC8",  # Farming, Fishing & Forestry
+    "6YCJB",  # Finance & Accounting
+    "NPKCD",  # Food & Beverage
+    "CFV7X",  # Healthcare
+    "W727U",  # Legal
+    "6XYW3",  # Manufacturing & Utilities
+    "W83QK",  # Marketing, Advertising & Public Relations
+    "SWYS8",  # Media, Arts & Design
+    "DSCP2",  # Personal Service
+    "HNQ6F",  # Protective & Security
+    "YAQ96",  # Repair, Maintenance & Installation
+    "NTGY4",  # Sales & Retail
+    "585N6",  # Science & Research
+    "TVT66",  # Supply Chain & Logistics
+    "CKA43",  # Transportation
+    "FYPW9",  # Travel, Attractions & Events
+    # Technology tier-2 partitions (round 19: tech slices are the
+    # common deep-pull case; each re-ranks within its sub-occupation).
+    "HJSX6",  # Software Development & Architecture
+    "6D2D2",  # Data & Database
+    "CZVKW",  # Technology Infrastructure & Security
+    "GQ6D9",  # Technology Management
+    "N3YNG",  # Technical Support
+    "Q9RJV",  # Web Design & User Experience
+    "Z7FN3",  # Systems Engineers
+]
 
 job_search_query = """
     query GetJobData {{
@@ -120,6 +161,33 @@ full_time_is_permanent_in = Country.JAPAN
 
 remote_key = "DSQF7"
 hybrid_key = "PAXZC"
+
+# Seniority attribute codes (probed live 2026-12-12: filtering by UB7SC
+# returned only senior-level jobs carrying the code, Y4JG9 only entry
+# level, DN563 mid level, D7S5D no-experience; round 12: US market
+# only — GB/AU/IN return zero with them under any locale header, the US
+# market matches under any locale). Indeed has no distinct executive
+# attribute, so EXECUTIVE maps to the senior code.
+seniority_codes = {
+    Seniority.NO_EXPERIENCE: "D7S5D",
+    Seniority.ENTRY: "Y4JG9",
+    Seniority.MID: "DN563",
+    Seniority.SENIOR: "UB7SC",
+    Seniority.EXECUTIVE: "UB7SC",
+}
+
+# Education attribute codes from Indeed's SSR facet model (probed
+# 2026-12-12): each level's list is cumulative (bachelor includes the
+# associate/high-school codes plus its own). Composite-OR of single-key
+# filters verified live (first-page jobs all carried a bachelor code);
+# one filter with all keys ANDs them and matches nothing.
+education_codes = {
+    "high_school": ("FCGTU", "QJZM9"),
+    "associate": ("FCGTU", "UTPWG", "QJZM9"),
+    "bachelor": ("HFDVW", "FCGTU", "UTPWG", "QJZM9"),
+    "master": ("HFDVW", "FCGTU", "UTPWG", "QJZM9", "EXSNN"),
+    "doctoral": ("6QC5F",),
+}
 
 pay_intervals = {
     "HOUR": CompensationInterval.HOURLY,

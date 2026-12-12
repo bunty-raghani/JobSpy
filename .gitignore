@@ -1,4 +1,5 @@
 /venv/
+/.venv/
 /.idea
 **/__pycache__/
 **/.pytest_cache/
@@ -8,3 +9,12 @@
 *.pyc
 .env
 dist
+
+# Local reference documentation (kept out of the public repo)
+/docs/
+
+# Tool caches
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/

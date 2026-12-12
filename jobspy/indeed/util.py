@@ -49,6 +49,34 @@ def get_compensation(compensation: IndeedCompensation) -> Compensation:
     )
 
 
+def employer_key_from_autocomplete(rows: object, name: str) -> str | None:
+    """Pick the Indeed employer key for a company name from autocomplete rows.
+
+    Indeed page slugs hyphenate spaces and the main company page is often
+    "<name>.com" (Amazon -> /cmp/Amazon.com) while sub-pages are
+    "<name>-<unit>" (Amazon-Warehouse-2). Normalizing both sides
+    (lowercase, spaces to hyphens, strip a trailing ".com") and requiring
+    an exact match avoids resolving "Amazon" to a warehouse subsidiary
+    (probed rows for Google, Capital One and Amazon 2026-12-12).
+    """
+
+    def norm(value: str) -> str:
+        return value.strip().lower().replace(" ", "-").removesuffix(".com")
+
+    if not isinstance(rows, list):
+        return None
+    target = norm(name)
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        url = str(row.get("url") or "")
+        slug = url.split("/cmp/")[-1].split("?")[0].strip("/") if "/cmp/" in url else ""
+        key = row.get("employerKey")
+        if slug and norm(slug) == target and isinstance(key, str) and key:
+            return key
+    return None
+
+
 def is_job_remote(attributes: list[Attribute]) -> bool:
     """
     Indeed's remote attribute, unless the job is also tagged hybrid

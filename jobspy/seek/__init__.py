@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import time
 
 from jobspy.model import (
     Compensation,
@@ -24,6 +25,7 @@ from jobspy.seek.constant import (
     remote_arrangement,
     salary_pattern,
     thousands_separator,
+    work_arrangements,
 )
 from jobspy.seek.model import Job, JobDetails, JobSearch, Market
 from jobspy.util import (
@@ -58,20 +60,29 @@ class Seek(Scraper):
 
         while len(job_list) < scraper_input.results_wanted:
             self.log.info(f"search page: {page}")
-            try:
-                response = self.session.get(
-                    self.search_url, params=params | {"page": page}
-                )
-                check_status(response)
-                search = JobSearch.model_validate(response.json())
-                last_page = math.ceil(search.totalCount / jobs_per_page)
-                jobs: dict[object, dict[str, object]] = {}
-                for row in search.data:
-                    jobs.setdefault(row.get("id"), row)
-                new_jobs = [job for key, job in jobs.items() if key not in seen]
-                seen.update(jobs)
-            except Exception as e:
-                self.fail(str(e))
+            # Retry transient failures before giving up (round 14).
+            fetched = False
+            for attempt in range(3):
+                try:
+                    response = self.session.get(
+                        self.search_url, params=params | {"page": page}
+                    )
+                    check_status(response)
+                    search = JobSearch.model_validate(response.json())
+                    last_page = math.ceil(search.totalCount / jobs_per_page)
+                    jobs: dict[object, dict[str, object]] = {}
+                    for row in search.data:
+                        jobs.setdefault(row.get("id"), row)
+                    new_jobs = [job for key, job in jobs.items() if key not in seen]
+                    seen.update(jobs)
+                    fetched = True
+                    break
+                except Exception as e:
+                    if attempt == 2:
+                        self.fail(str(e))
+                    else:
+                        time.sleep(2 * (attempt + 1))
+            if not fetched:
                 break
             place = scraper_input.location
             if page == 1 and place and not search.location:
@@ -125,8 +136,43 @@ class Seek(Scraper):
             params["worktype"] = job_type_codes[job_type]
         elif job_type:
             self.warn(f"job_type {job_type.value} isn't supported, ignoring it")
-        if self.scraper_input.is_remote:
-            params["workarrangement"] = remote_arrangement
+        # SEEK's API takes one work arrangement id (probed labels above).
+        modes = self.scraper_input.effective_work_modes()
+        if len(modes) == 1:
+            params["workarrangement"] = work_arrangements[modes[0]]
+        elif modes:
+            self.warn("work_mode with multiple values isn't supported, ignoring it")
+        # salaryrange matches SEEK's indexed advertiser range, which can
+        # differ from the salary text shown on the ad (probed 2026-12-12).
+        salary_min = self.scraper_input.salary_min
+        salary_max = self.scraper_input.salary_max
+        if salary_min is not None or salary_max is not None:
+            params["salaryrange"] = (
+                f"{int(salary_min) if salary_min is not None else 0}-"
+                f"{int(salary_max) if salary_max is not None else ''}"
+            )
+            params["salarytype"] = "annual"
+        # Classification ids are comma-OR (probed both orders, same union).
+        if classification_ids := self.scraper_input.classification_ids:
+            params["classification"] = ",".join(classification_ids)
+        for name in (
+            "seniority",
+            "experience_min",
+            "experience_max",
+            "industry_ids",
+            "department_ids",
+            "company_names",
+            "company_ids",
+            "deadline_within_days",
+            "company_sizes",
+            "education",
+            "organization_types",
+            "sort_by",
+            "gender",
+            "under_10_applicants",
+        ):
+            if getattr(self.scraper_input, name):
+                self.warn(f"{name} isn't supported, ignoring it")
         if self.scraper_input.easy_apply:
             self.warn("easy_apply isn't supported, ignoring it")
         return {name: value for name, value in params.items() if value is not None}
@@ -183,6 +229,70 @@ class Seek(Scraper):
             min_amount=low,
             max_amount=high,
             currency=job.currencyLabel or market.currency,
+        )
+
+    def fetch_job(self, job_id: str) -> JobPost | None:
+        """One job by id (with or without seek- prefix) via the same
+        jobDetails GraphQL search uses for details, extended with
+        title/advertiser/location (probed round 14: accepted fields on
+        the Job type). No posted-date field exists there, so
+        date_posted stays None."""
+        raw_id = job_id[5:] if job_id.startswith("seek-") else job_id
+        if not raw_id.isdigit():
+            self.warn(f"job '{job_id}' not found")
+            return None
+        self.country = self.scraper_input.country_indeed
+        if self.country not in markets:
+            self.warn(
+                f"country_indeed {self.country.value} isn't supported, skipping it"
+            )
+            return None
+        self.market = markets[self.country]
+        self.session = create_session(
+            TLSRotating(self.scraper_input.proxies), self.scraper_input
+        )
+        query = (
+            'query($zone: Zone!) { j0: jobDetails(id: "%s") {'
+            " job { title advertiser { name } location { label } content(platform: WEB) }"
+            " companyProfile(zone: $zone) { overview { description { full } industry"
+            " primaryLocation size { description } website { url } }"
+            " reviewsSummary { overallRating { value numberOfReviews { value } } } } } }"
+            % raw_id
+        )
+        try:
+            response = self.session.post(
+                self.graphql_url,
+                json={"query": query, "variables": {"zone": self.market.zone}},
+            )
+            check_status(response)
+            raw = (response.json().get("data") or {}).get("j0") or {}
+            job = raw.get("job") or {}
+            if not job.get("title"):
+                self.warn(f"job '{job_id}' not found")
+                return None
+            details = JobDetails.model_validate(raw)
+        except Exception as e:
+            self.warn(f"job '{job_id}': {e}")
+            return None
+        advertiser = job.get("advertiser") or {}
+        location_label = (job.get("location") or {}).get("label")
+        return JobPost(
+            id=f"seek-{raw_id}",
+            title=str(job["title"]),
+            company=advertiser.get("name") if isinstance(advertiser, dict) else None,
+            location=self._parse_location(location_label, self.country),
+            job_url=f"https://{self.market.domain}/job/{raw_id}",
+            company_industry=details.industry,
+            company_url_direct=details.website,
+            company_addresses=details.primaryLocation,
+            company_num_employees=details.size,
+            company_description=details.description,
+            company_rating=details.rating,
+            company_reviews_count=details.reviews,
+        ).model_copy(
+            update=description_fields(
+                details.content, self.scraper_input.description_format
+            )
         )
 
     def _fetch_details(self, job_ids: list[str]) -> dict[str, dict[str, object]]:

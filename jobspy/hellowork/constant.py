@@ -1,4 +1,4 @@
-from jobspy.model import CompensationInterval, JobType
+from jobspy.model import CompensationInterval, JobType, WorkMode
 
 jobs_per_page = 30
 km_per_mile = 1.609344
@@ -28,6 +28,29 @@ job_type_labels = {
     "temps plein": JobType.FULL_TIME,
     "temps partiel": JobType.PART_TIME,
 }
+
+# Telework facet values (probed counts on 2026-12-12: Complet 534,
+# Partiel 4090, both together 4624 = their union, so lists are honoured).
+# Occasionnel (occasional remote) counts as hybrid: it is a regular
+# on-site/remote mix, and probed union counts confirm it composes with
+# Partiel (137 + 49 ≈ 185 pages, round 12).
+telework_params = {
+    WorkMode.REMOTE: ["Complet"],
+    WorkMode.HYBRID: ["Partiel", "Occasionnel"],
+    WorkMode.ON_SITE: ["Pas_teletravail"],
+}
+
+# Experience bands of the e facet as (minimum, maximum, value); a None
+# maximum is open-ended. Bands are the site's own list (probed values:
+# deb, 0-1y, 2-3y, 4-5y, 6-10y, gt10y, unknown).
+experience_bands = (
+    (0, 0, "deb"),
+    (0, 1, "0-1y"),
+    (2, 3, "2-3y"),
+    (4, 5, "4-5y"),
+    (6, 10, "6-10y"),
+    (11, None, "gt10y"),
+)
 
 pay_intervals = {
     "an": CompensationInterval.YEARLY,

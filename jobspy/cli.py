@@ -119,6 +119,118 @@ def parser() -> argparse.ArgumentParser:
     add("--country-indeed", metavar="C", help="Indeed, Glassdoor, SEEK (default usa)")
     add("-n", "--results-wanted", metavar="N", default=5, help="per board (default 5)")
     add("--offset", metavar="N", help="skip the first N results")
+    add = p.add_argument_group("advanced filters").add_argument
+    add(
+        "--work-mode",
+        type=commas,
+        metavar="LIST",
+        help="on_site/remote/hybrid comma list (supersedes --remote)",
+    )
+    add(
+        "--seniority",
+        type=commas,
+        metavar="LIST",
+        help="no_experience/entry/mid/senior/executive comma list",
+    )
+    add("--experience-min", metavar="N", help="minimum years of experience")
+    add("--experience-max", metavar="N", help="maximum years of experience")
+    add(
+        "--salary-min",
+        metavar="N",
+        help="minimum annual salary in the listing's currency",
+    )
+    add(
+        "--salary-max",
+        metavar="N",
+        help="maximum annual salary in the listing's currency",
+    )
+    add(
+        "--salary-include-undisclosed",
+        action="store_true",
+        help="keep jobs with undisclosed pay when filtering by salary",
+    )
+    add(
+        "--required-skills",
+        type=commas,
+        metavar="LIST",
+        help="all must appear in the job",
+    )
+    add(
+        "--exclude-title-keywords",
+        type=commas,
+        metavar="LIST",
+        help="drop titles containing these",
+    )
+    add(
+        "--classification-ids",
+        type=commas,
+        metavar="LIST",
+        help="board classification ids (SEEK)",
+    )
+    add(
+        "--industry-ids",
+        type=commas,
+        metavar="LIST",
+        help="board industry ids (Bayt, HelloWork)",
+    )
+    add(
+        "--department-ids",
+        type=commas,
+        metavar="LIST",
+        help="board department/function ids (HelloWork)",
+    )
+    add("--company-names", type=commas, metavar="LIST", help="company names (Bayt)")
+    add(
+        "--company-ids",
+        type=commas,
+        metavar="LIST",
+        help="board company ids (Glassdoor)",
+    )
+    add("--min-company-rating", metavar="N", help="minimum company rating, 0-5")
+    add(
+        "--deadline-within-days",
+        metavar="N",
+        help="application deadline within N days (BDJobs)",
+    )
+    add(
+        "--company-sizes",
+        type=commas,
+        metavar="LIST",
+        help="employer-size bands 1-5 (Glassdoor)",
+    )
+    add(
+        "--education",
+        type=commas,
+        metavar="LIST",
+        help="high_school/associate/bachelor/master/doctoral comma list (Indeed)",
+    )
+    add(
+        "--organization-types",
+        type=commas,
+        metavar="LIST",
+        help="government/semi_government/ngo/private/international/other comma list (BDJobs)",
+    )
+    add(
+        "--sort-by",
+        metavar="ORDER",
+        help="relevance/date_desc/date_asc (Glassdoor: date_desc)",
+    )
+    add(
+        "--gender",
+        type=commas,
+        metavar="LIST",
+        help="male/female comma list (BDJobs, Bayt)",
+    )
+    add(
+        "--dedupe",
+        action="store_true",
+        help="drop cross-board duplicate jobs (same job on several boards)",
+    )
+    add(
+        "--under-10-applicants",
+        action="store_true",
+        help="only jobs with under 10 applicants (LinkedIn)",
+    )
     add = p.add_argument_group("boards").add_argument
     add(
         "--site",

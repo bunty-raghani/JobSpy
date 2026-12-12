@@ -1,12 +1,17 @@
 import re
 
-from jobspy.model import CompensationInterval, Country, JobType
+from jobspy.model import CompensationInterval, Country, JobType, WorkMode
 from jobspy.seek.model import Market
 
 jobs_per_page = 100
 km_per_mile = 1.609344
 max_distance_km = 100
 remote_arrangement = "3"
+
+# workarrangement ids, verified against returned job labels (2026-12-12):
+# 1 = On-site, 2 = Hybrid, 3 = Remote. The API accepts one id; a comma list
+# returned inconsistent counts in probing, so multiple modes warn + ignore.
+work_arrangements = {WorkMode.ON_SITE: "1", WorkMode.HYBRID: "2", WorkMode.REMOTE: "3"}
 private_advertiser = "Private Advertiser"
 rate_limited = "RATE_LIMITED"
 

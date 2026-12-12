@@ -13,7 +13,7 @@
 
 **JobSpy** is a job scraping library that aggregates jobs from popular job boards with one tool:
 
-- Scrapes job postings from **LinkedIn**, **Indeed**, **ZipRecruiter**, **Glassdoor**, **SEEK** (with **JobStreet** & **Jobsdb**), **Naukri**, **HelloWork**, **Bayt** & **BDJobs** concurrently
+- Scrapes job postings from **LinkedIn**, **Indeed**, **ZipRecruiter**, **Glassdoor**, **SEEK** (with **JobStreet** & **Jobsdb**), **Naukri**, **HelloWork**, **Bayt** & **BDJobs** concurrently (plus opt-in **Wellfound**, **Hirist** and **CutShort** via `site_name`)
 - Aggregates the job postings in a dataframe
 - Proxy support to bypass blocking
 
@@ -161,7 +161,53 @@ Optional
 |
 ├── ca_cert (str)
 |    path to CA Certificate file for proxies
+|
+├── work_mode (list|str): 
+|    on_site, remote, hybrid (supersedes is_remote when set)
+|
+├── seniority (list|str): 
+|    no_experience, entry, mid, senior, executive
+|
+├── experience_min / experience_max (int): 
+|    years of experience
+|
+├── salary_min / salary_max (float): 
+|    annual amounts in each listing's currency;
+|    salary_include_undisclosed (bool) keeps jobs with undisclosed pay
+|
+├── required_skills (list|str): 
+|    post-filter: every skill must appear in the job's skills/description
+|
+├── exclude_title_keywords (list|str): 
+|    post-filter: drop titles containing these words
+|
+├── classification_ids / industry_ids / department_ids (list|str): 
+|    board taxonomy ids (see docs/advanced-filters/; discover ids with the
+|    MCP list_filter_options tool on Naukri, HelloWork, Bayt, SEEK and Glassdoor)
+|
+├── company_names (list|str): 
+|    company names (Bayt facet)
+|
+├── company_ids (list|str): 
+|    board company ids (Glassdoor employerId)
+|
+├── min_company_rating (float): 
+|    minimum company rating, 0-5
+|
+├── deadline_within_days (int): 
+|    application deadline within N days (BDJobs)
+|
+├── company_sizes (list|int): 
+|    employer-size bands 1-5 (Glassdoor: 1=1-200 ... 5=5001+)
+|
+├── education (list|str): 
+|    high_school, associate, bachelor, master, doctoral (Indeed)
 ```
+
+Advanced filters are applied natively where a board's search accepts them
+(probed per board) and post-filtered from returned data where it doesn't;
+boards name unsupported filters in the result's `warnings`. Per-board
+evidence, mappings and limitations: [docs/advanced-filters/](docs/advanced-filters/README.md).
 
 ## Supported Countries for Job Searching
 

@@ -189,6 +189,7 @@ class JobPost(BaseModel):
     company_reviews_count: int | None = None
     vacancy_count: int | None = None
     work_from_home_type: str | None = None
+    benefits: list[str] | None = None
 
     @model_serializer
     def _row(self) -> dict[str, object]:
@@ -228,6 +229,26 @@ class JobPost(BaseModel):
         )
 
 
+class WorkMode(Enum):
+    """Where the work is done. Boards use their own words for these; each
+    scraper maps them (see docs/advanced-filters/sites/)."""
+
+    ON_SITE = "on_site"
+    REMOTE = "remote"
+    HYBRID = "hybrid"
+
+
+class Seniority(Enum):
+    """Role seniority as boards label it. Not the same as years of
+    experience: use experience_min/max for years where a board supports it."""
+
+    NO_EXPERIENCE = "no_experience"
+    ENTRY = "entry"
+    MID = "mid"
+    SENIOR = "senior"
+    EXECUTIVE = "executive"
+
+
 class Site(Enum):
     LINKEDIN = "linkedin"
     INDEED = "indeed"
@@ -239,11 +260,31 @@ class Site(Enum):
     BDJOBS = "bdjobs"
     HELLOWORK = "hellowork"
     SEEK = "seek"
+    WELLFOUND = "wellfound"
+    HIRIST = "hirist"
+    CUTSHORT = "cutshort"
+    GOOGLE_CAREERS = "google_careers"
+    INSTAHYRE = "instahyre"
 
 
 class ScraperInput(BaseModel):
+    # Wellfound/Hirist/CutShort/GoogleCareers/Instahyre are opt-in like
+    # Google: explicit site_name only, never part of the default search.
     site_name: list[Site] = Field(
-        [site for site in Site if site != Site.GOOGLE], min_length=1
+        [
+            site
+            for site in Site
+            if site
+            not in (
+                Site.GOOGLE,
+                Site.WELLFOUND,
+                Site.HIRIST,
+                Site.CUTSHORT,
+                Site.GOOGLE_CAREERS,
+                Site.INSTAHYRE,
+            )
+        ],
+        min_length=1,
     )
     search_term: str | None = None
     google_search_term: str | None = None
@@ -252,6 +293,59 @@ class ScraperInput(BaseModel):
     country_indeed: Country = Country.USA
     distance: int | None = Field(None, ge=0)
     is_remote: bool = False
+    # Advanced filters (see docs/advanced-filters/). Every board honours a
+    # different subset; a scraper warns about the ones it ignores instead of
+    # dropping them silently, and scrape_jobs post-filters the rest where a
+    # board exposes the data without accepting it as a search parameter.
+    # work_mode supersedes the legacy is_remote flag when both are set.
+    work_mode: list[WorkMode] | None = None
+    seniority: list[Seniority] | None = None
+    experience_min: int | None = Field(None, ge=0)
+    experience_max: int | None = Field(None, ge=0)
+    # Annual amounts in the listing's own currency (no FX conversion).
+    salary_min: float | None = Field(None, ge=0)
+    salary_max: float | None = Field(None, ge=0)
+    # Boards disagree on jobs with undisclosed pay (some include them in
+    # salary filters, some exclude them); this only governs our post-filter.
+    salary_include_undisclosed: bool = False
+    # Post-filter only: every skill must appear in the job's skills/description.
+    required_skills: list[str] | None = None
+    # Post-filter only: drop jobs whose title contains any of these words.
+    exclude_title_keywords: list[str] | None = None
+    # Board taxonomy ids (SEEK classifications, Bayt industries, ...).
+    # Use list_filter_options to discover valid ids per board.
+    classification_ids: list[str] | None = None
+    industry_ids: list[str] | None = None
+    department_ids: list[str] | None = None
+    company_names: list[str] | None = None
+    company_ids: list[str] | None = None
+    min_company_rating: float | None = Field(None, ge=0, le=5)
+    # Only BDJobs exposes an application-deadline filter today (probed);
+    # other boards warn when it is set.
+    deadline_within_days: int | None = Field(None, ge=1)
+    # Employer-size bands 1-5 (board-specific meanings; Glassdoor native).
+    company_sizes: list[int] | None = None
+    # Education levels: high_school, associate, bachelor, master, doctoral.
+    # Indeed native (attribute codes), Glassdoor via detail-view label;
+    # other boards warn.
+    education: list[str] | None = None
+    # Employer organization types: government, semi_government, ngo,
+    # private, international, other. BDJobs only today (probed); others warn.
+    organization_types: list[str] | None = None
+    # Result ordering where a board supports it: relevance (the default),
+    # date_desc, date_asc. Glassdoor only today (date_desc probed);
+    # other boards warn.
+    sort_by: str | None = None
+    # Jobs open to a gender: male/female. Native on BDJobs (gender=M/F)
+    # and Bayt (jb_gender_int) today (probed round 14); others warn.
+    gender: list[str] | None = None
+    # Drop cross-board duplicates (same job syndicated on several
+    # boards): conservative key of normalized title+company+location+
+    # date. Opt-in because distinct openings can share all four.
+    dedupe: bool = False
+    # Jobs with under 10 applicants. LinkedIn native (f_EA, verified
+    # honoured guest-side round 15); other boards warn.
+    under_10_applicants: bool = False
     job_type: JobType | None = None
     easy_apply: bool | None = None
     offset: int = Field(0, ge=0)
@@ -274,14 +368,95 @@ class ScraperInput(BaseModel):
     def _one_or_several(cls, value: object) -> object:
         return [value] if isinstance(value, (str, Enum)) else value
 
+    # Same single-value convenience for the advanced filter lists, so callers
+    # (CLI flags, simple scripts) can pass one value instead of a list.
+    @field_validator(
+        "work_mode",
+        "seniority",
+        "required_skills",
+        "exclude_title_keywords",
+        "classification_ids",
+        "industry_ids",
+        "department_ids",
+        "company_names",
+        "company_ids",
+        "company_sizes",
+        "education",
+        "organization_types",
+        "gender",
+        mode="before",
+    )
+    @classmethod
+    def _one_filter_or_several(cls, value: object) -> object:
+        return [value] if isinstance(value, (str, Enum, int)) else value
+
     @model_validator(mode="after")
     def _merge_linkedin_fetch_description(self) -> ScraperInput:
         if self.linkedin_fetch_description:
             self.fetch_description = True
         return self
 
+    @model_validator(mode="after")
+    def _check_filter_ranges(self) -> ScraperInput:
+        if (
+            self.salary_min is not None
+            and self.salary_max is not None
+            and self.salary_max < self.salary_min
+        ):
+            raise ValueError("salary_max must be >= salary_min")
+        if (
+            self.experience_min is not None
+            and self.experience_max is not None
+            and self.experience_max < self.experience_min
+        ):
+            raise ValueError("experience_max must be >= experience_min")
+        if self.company_sizes and any(
+            size < 1 or size > 5 for size in self.company_sizes
+        ):
+            raise ValueError("company_sizes values must be between 1 and 5")
+        if self.education and any(
+            level not in ("high_school", "associate", "bachelor", "master", "doctoral")
+            for level in self.education
+        ):
+            raise ValueError(
+                "education values must be high_school, associate, bachelor, master or doctoral"
+            )
+        if self.organization_types and any(
+            kind
+            not in (
+                "government",
+                "semi_government",
+                "ngo",
+                "private",
+                "international",
+                "other",
+            )
+            for kind in self.organization_types
+        ):
+            raise ValueError(
+                "organization_types values must be government, semi_government, "
+                "ngo, private, international or other"
+            )
+        if self.sort_by is not None and self.sort_by not in (
+            "relevance",
+            "date_desc",
+            "date_asc",
+        ):
+            raise ValueError("sort_by must be relevance, date_desc or date_asc")
+        if self.gender and any(g not in ("male", "female") for g in self.gender):
+            raise ValueError("gender values must be male or female")
+        return self
+
+    def effective_work_modes(self) -> list[WorkMode]:
+        """work_mode when set, else the legacy is_remote flag as remote-only."""
+        if self.work_mode:
+            return list(dict.fromkeys(self.work_mode))
+        return [WorkMode.REMOTE] if self.is_remote else []
+
 
 class Scraper(ABC):
+    scraper_input: ScraperInput
+
     def __init__(self) -> None:
         self.log = logging.getLogger(type(self).__module__)
         self.error: str | None = None
@@ -293,7 +468,14 @@ class Scraper(ABC):
 
     def warn(self, message: str) -> None:
         self.log.warning(message)
-        self.warnings.append(message)
+        if message not in self.warnings:
+            self.warnings.append(message)
 
     @abstractmethod
     def scrape(self, scraper_input: ScraperInput) -> list[JobPost]: ...
+
+    def fetch_job(self, job_id: str) -> JobPost | None:
+        """One job by board id/URL (see MCP get_job). Boards override
+        this with their detail endpoint; default is unsupported."""
+        self.warn("fetching a single job isn't supported on this board")
+        return None

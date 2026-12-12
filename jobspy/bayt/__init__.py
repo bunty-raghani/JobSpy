@@ -11,11 +11,14 @@ from bs4 import BeautifulSoup, Tag
 
 from jobspy.bayt.constant import (
     all_countries,
+    company_type_codes,
     country_aliases,
     date_intervals,
+    gender_ids,
     job_type_codes,
     job_type_labels,
     jobs_per_page,
+    seniority_ids,
 )
 from jobspy.model import (
     Compensation,
@@ -24,12 +27,15 @@ from jobspy.model import (
     Location,
     Scraper,
     ScraperInput,
+    WorkMode,
 )
 from jobspy.util import (
     TLSRotating,
     check_status,
     create_session,
     description_fields,
+    ldjson_fields,
+    ldjson_jobposting,
     utc_date,
 )
 
@@ -49,6 +55,26 @@ class Bayt(Scraper):
         job_type = scraper_input.job_type
         if job_type and job_type not in job_type_codes:
             self.warn(f"job_type {job_type.value} isn't supported, ignoring it")
+        # remote_working_type has verified values 1 (remote incl. hybrid,
+        # hence the hybrid-id exclusion pass below) and 2 (hybrid); no
+        # on-site value exists, so on-site post-filters out Remote/
+        # Hybrid-tagged cards in _process_job (round 13).
+        if WorkMode.ON_SITE in scraper_input.effective_work_modes():
+            self.warn(
+                "work_mode on_site is post-filtered: jobs tagged Remote/Hybrid are dropped"
+            )
+        for name in (
+            "classification_ids",
+            "department_ids",
+            "company_ids",
+            "deadline_within_days",
+            "company_sizes",
+            "education",
+            "sort_by",
+            "under_10_applicants",
+        ):
+            if getattr(scraper_input, name):
+                self.warn(f"{name} isn't supported, ignoring it")
         self.country, self.city = self._location(scraper_input.location)
         hours_old = scraper_input.hours_old
         oldest = time.time() - hours_old * 3600 if hours_old else 0
@@ -74,7 +100,10 @@ class Bayt(Scraper):
             new = list(
                 takewhile(lambda c: (self._timestamp(c) or oldest) >= oldest, cards)
             )
-            if new and scraper_input.is_remote and self.hybrid_ids is None:
+            # The hybrid-exclusion pass is only needed for pure-remote
+            # searches: the remote filter returns hybrid jobs too.
+            pure_remote = scraper_input.effective_work_modes() == [WorkMode.REMOTE]
+            if new and pure_remote and self.hybrid_ids is None:
                 self.hybrid_ids = self._fetch_hybrid_ids()
                 if self.hybrid_ids is None:
                     break
@@ -113,7 +142,7 @@ class Bayt(Scraper):
         else:
             path = f"{term}jobs/" if slug else ""  # all jobs
 
-        params: dict[str, str | int] = {}
+        params: dict[str, str | int | list[str]] = {}
         hours_old = self.scraper_input.hours_old or 0
         interval = next((v for hours, v in date_intervals if 0 < hours_old <= hours), 0)
         if interval:
@@ -121,38 +150,80 @@ class Bayt(Scraper):
         job_type = self.scraper_input.job_type
         if job_type in job_type_codes:
             params["filters[jb_employment_type][]"] = job_type_codes[job_type]
-        if self.scraper_input.is_remote:
+        # Facet parameters harvested from Bayt's search page (2026-12-12);
+        # values repeat as separate [] entries, hence doseq below.
+        modes = self.scraper_input.effective_work_modes()
+        if modes == [WorkMode.REMOTE]:
             params["filters[remote_working_type][]"] = 2 if hybrid else 1
+        elif modes == [WorkMode.HYBRID]:
+            params["filters[remote_working_type][]"] = 2
+        elif WorkMode.REMOTE in modes:
+            # remote+hybrid: type 1 already returns both kinds of jobs.
+            params["filters[remote_working_type][]"] = 1
+        if seniority := self.scraper_input.seniority:
+            params["filters[jb_career_level_id_original][]"] = [
+                level_id for level in seniority for level_id in seniority_ids[level]
+            ]
+        if industry_ids := self.scraper_input.industry_ids:
+            params["filters[jb_industry_id_original][]"] = list(industry_ids)
+        if company_names := self.scraper_input.company_names:
+            # The company facet matches on the employer's slug in the URL.
+            params["filters[employer_company_name][]"] = [
+                slugify(name) for name in company_names
+            ]
+        if gender := self.scraper_input.gender:
+            params["filters[jb_gender_int][]"] = [gender_ids[g] for g in gender]
+        # Only "private" maps (Bayt 1 = private-sector employer); other
+        # organization types warn — recruitment agencies (Bayt 2) have
+        # no unified equivalent (round 15).
+        if organization_types := self.scraper_input.organization_types:
+            codes = []
+            for kind in organization_types:
+                if kind in company_type_codes:
+                    codes.append(company_type_codes[kind])
+                else:
+                    self.warn(
+                        f"organization_types {kind} isn't supported on Bayt, ignoring it"
+                    )
+            if codes:
+                params["filters[employer_company_type][]"] = codes
         if hours_old:
             params["options[sort][]"] = "d"
         if self.scraper_input.easy_apply:
             params["options[jb_is_external_job][]"] = 1
         params["page"] = page
-        return f"{self.base_url}/en/{self.country}/jobs/{path}?{urlencode(params)}"
+        return f"{self.base_url}/en/{self.country}/jobs/{path}?{urlencode(params, doseq=True)}"
 
     def _fetch_cards(self, page: int, hybrid: bool = False) -> list[Tag] | None:
         """A search page's job cards: none past the last page, None when the request
-        fails. A location the site doesn't have (404) is widened and asked again."""
-        try:
-            url = self._search_url(page, hybrid)
-            response = self.session.get(url, allow_redirects=True)
-            if response.status_code == 404 and (
-                self.city or self.country != all_countries
-            ):
-                wider = "the country" if self.city else "all countries"
-                self.warn(
-                    f"location '{self.scraper_input.location}' not found, "
-                    f"searching {wider}"
-                )
-                if self.city:
-                    self.city = None
-                else:
-                    self.country = all_countries
-                return self._fetch_cards(page, hybrid)
-            check_status(response)
-        except Exception as e:
-            self.fail(str(e))
-            return None
+        fails. A location the site doesn't have (404) is widened and asked again.
+        Transient failures (429/5xx) retry 3× with backoff (round 14)."""
+        url = self._search_url(page, hybrid)
+        response = None
+        for attempt in range(3):
+            try:
+                response = self.session.get(url, allow_redirects=True)
+                if response.status_code == 404 and (
+                    self.city or self.country != all_countries
+                ):
+                    wider = "the country" if self.city else "all countries"
+                    self.warn(
+                        f"location '{self.scraper_input.location}' not found, "
+                        f"searching {wider}"
+                    )
+                    if self.city:
+                        self.city = None
+                    else:
+                        self.country = all_countries
+                    return self._fetch_cards(page, hybrid)
+                check_status(response)
+                break
+            except Exception as e:
+                if attempt == 2:
+                    self.fail(str(e))
+                    return None
+                time.sleep(random.uniform(*self.delay))
+        assert response is not None
         if page > 1 and f"page={page}" not in response.url:
             return []
         return BeautifulSoup(response.text, "html.parser").select("li[data-js-job]")
@@ -192,10 +263,17 @@ class Bayt(Scraper):
         if self.scraper_input.easy_apply and not job.select_one("div.jb-easy-apply a"):
             return None
         remote_tag = job.select_one("dt.jb-label-remote")
-        is_remote = (
-            remote_tag is not None and remote_tag.get_text(strip=True) == "Remote"
+        remote_text = remote_tag.get_text(strip=True) if remote_tag else None
+        is_remote = remote_text == "Remote"
+        # Cards tagged Remote/Hybrid whose mode was not requested are
+        # dropped (on-site and mixed-mode requests); untagged kept.
+        tag_mode = {"remote": WorkMode.REMOTE, "hybrid": WorkMode.HYBRID}.get(
+            (remote_text or "").lower()
         )
-        if self.scraper_input.is_remote:
+        modes = self.scraper_input.effective_work_modes()
+        if tag_mode is not None and modes and tag_mode not in modes:
+            return None
+        if self.scraper_input.effective_work_modes() == [WorkMode.REMOTE]:
             if self.hybrid_ids is not None and job_id in self.hybrid_ids:
                 return None
             is_remote = True
@@ -241,6 +319,9 @@ class Bayt(Scraper):
             job_url=job_url,
             date_posted=utc_date(self._timestamp(job)),
             is_remote=is_remote,
+            work_from_home_type={"Remote": "Remote", "Hybrid": "Hybrid"}.get(
+                remote_text or ""
+            ),
             job_level=next(
                 (part.lower() for part in level if "Experience" not in part), None
             ),
@@ -278,6 +359,57 @@ class Bayt(Scraper):
             max_amount=float(high.replace(",", "")),
             currency="USD" if currency == "$" else currency,
         )
+
+    def fetch_job(self, job_id: str) -> JobPost | None:
+        """One job by full URL, or by numeric id (UAE path assumed —
+        Bayt job URLs are country-scoped slugs, so prefer URLs for
+        other countries). Base fields from the page's JSON-LD
+        JobPosting; _fetch_details adds page-row fields (employer
+        size/industry, openings) on a second fetch, as in scrape."""
+        if job_id.startswith("http"):
+            url = job_id
+            match = re.search(r"-(\d+)/?(?:\?|$)", url.split("?")[0])
+            raw_id = match.group(1) if match else ""
+        elif job_id.removeprefix("bayt-").isdigit():
+            raw_id = job_id.removeprefix("bayt-")
+            url = f"{self.base_url}/en/uae/jobs/{raw_id}/"
+        else:
+            self.warn(f"job '{job_id}' not found")
+            return None
+        self.session = create_session(
+            TLSRotating(self.scraper_input.proxies), self.scraper_input
+        )
+        try:
+            response = self.session.get(url, allow_redirects=True)
+            check_status(response)
+            posting = ldjson_jobposting(response.text)
+            if not posting or not posting.get("title"):
+                self.warn(f"job '{job_id}' not found")
+                return None
+        except Exception as e:
+            self.warn(f"job '{job_id}': {e}")
+            return None
+        fields = ldjson_fields(posting)
+        description_html = fields.pop("description_html", None)
+        post = JobPost(
+            id=f"bayt-{raw_id}" if raw_id else None,
+            job_url=response.url,
+            title=str(fields.get("title") or ""),
+        ).model_copy(
+            update={
+                **description_fields(
+                    description_html if isinstance(description_html, str) else None,
+                    self.scraper_input.description_format,
+                ),
+                **fields,
+            }
+        )
+        if raw_id:
+            details = self._fetch_details(raw_id, response.url)
+            post = post.model_copy(
+                update={k: v for k, v in details.items() if k in JobPost.model_fields}
+            )
+        return post
 
     def _fetch_details(self, job_id: str, job_url: str) -> dict[str, object]:
         """The description from the job page's schema.org JobPosting, the rest from

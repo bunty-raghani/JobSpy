@@ -1,4 +1,4 @@
-from jobspy.model import JobType
+from jobspy.model import JobType, Seniority, WorkMode
 
 jobs_per_page = 50
 
@@ -16,6 +16,47 @@ job_type_codes = {
     JobType.INTERNSHIP: "Intern",
 }
 job_type_labels = {code: job_type for job_type, code in job_type_codes.items()}
+
+# Organization type ids for the `org` search param (probed 2026-12-12
+# round 7). BDJobs' own filter lists the types in this order (Government,
+# Semi Government, NGO, Private Firm/Company, International Agencies,
+# Others — the same order SearchAPI's BDJobs docs use). Sampled employers
+# confirm 1=government (Police, ministries, DC offices), 3=ngo (BRAC,
+# SAJIDA, welfare societies) and 4=private (the dominant, baseline-
+# identical company set); 2=semi_government is honoured but currently
+# matches zero jobs catalogue-wide, and 5/6 (11 and 1 jobs) follow by
+# elimination. `org` takes one id: comma lists are ignored (baseline
+# count) and repeats keep the first (probed).
+# gender values for the `gender` search param (probed round 14:
+# M → 1,379 and F → 977 of 1,419 "software engineer" jobs; repeated
+# params keep the first, comma-joined and absurd values are ignored).
+gender_codes = {"male": "M", "female": "F"}
+
+organization_type_codes = {
+    "government": 1,
+    "semi_government": 2,
+    "ngo": 3,
+    "private": 4,
+    "international": 5,
+    "other": 6,
+}
+
+# workplace ids by their returned WorkPlace labels (probed 2026-12-12,
+# re-probed round 10): 1 keeps Home + hybrid ("Home,Office" and
+# "Office,Home" spellings both occur), 2 keeps Office + hybrid. There is
+# no hybrid-only id, so the id only narrows the search; _process_job
+# then exact-filters on the returned WorkPlace label (hybrid included).
+workplace_codes = {WorkMode.REMOTE: 1, WorkMode.ON_SITE: 2}
+
+# jobLevel values (probed counts for "software engineer": Entry 855,
+# Mid 454, Top 55 of 1381). BDJobs has no separate executive level, so
+# SENIOR and EXECUTIVE both map to Top; NO_EXPERIENCE uses isFresher instead.
+job_level_codes = {
+    Seniority.ENTRY: "Entry",
+    Seniority.MID: "Mid",
+    Seniority.SENIOR: "Top",
+    Seniority.EXECUTIVE: "Top",
+}
 
 description_sections = (
     ("Job Highlights", "JobKeyPoints"),

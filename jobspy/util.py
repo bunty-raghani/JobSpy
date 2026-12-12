@@ -14,8 +14,12 @@ from curl_cffi import requests as curl_requests
 from markdownify import markdownify as md
 
 from jobspy.model import (
+    Compensation,
+    CompensationInterval,
+    Country,
     DescriptionFormat,
     JobType,
+    Location,
     ScraperInput,
 )
 
@@ -142,6 +146,105 @@ def description_fields(
     return {
         "description": description or None,
         "emails": extract_emails_from_text(html),
+    }
+
+
+def ldjson_jobposting(html: str) -> dict[str, object] | None:
+    """First schema.org JobPosting object in a job page's JSON-LD blocks.
+
+    Several boards serve the same posting shape there (title,
+    hiringOrganization, datePosted, description, baseSalary); the
+    get_job adapters for page-based boards build their JobPost from it.
+    """
+    import json
+
+    for match in re.finditer(
+        r"<script[^>]*application/ld\+json[^>]*>(.*?)</script>", html, re.S
+    ):
+        try:
+            data = json.loads(match.group(1))
+        except Exception:
+            continue
+        items = data if isinstance(data, list) else [data]
+        for item in items:
+            candidates = [item]
+            if isinstance(item, dict):
+                candidates += item.get("@graph") or []
+            for candidate in candidates:
+                if (
+                    isinstance(candidate, dict)
+                    and candidate.get("@type") == "JobPosting"
+                ):
+                    return candidate
+    return None
+
+
+def ldjson_fields(posting: dict[str, object]) -> dict[str, object]:
+    """JobPost fields from a JobPosting object (see ldjson_jobposting).
+
+    Salary comes from baseSalary MonetaryAmount when present; the
+    description HTML is returned under "description_html" for the
+    caller's description_fields formatting.
+    """
+    org = posting.get("hiringOrganization") or {}
+    company = org.get("name") if isinstance(org, dict) else org
+    loc_obj = posting.get("jobLocation") or {}
+    if isinstance(loc_obj, list):
+        loc_obj = loc_obj[0] if loc_obj else {}
+    address = loc_obj.get("address") if isinstance(loc_obj, dict) else None
+    if isinstance(address, str):
+        address = {"addressLocality": address}
+    address = address if isinstance(address, dict) else {}
+    country_raw = str(address.get("addressCountry") or "")
+    try:
+        country: str | Country | None = Country(country_raw.lower())
+    except ValueError:
+        country = country_raw or None
+    location = Location(
+        city=address.get("addressLocality") or None,
+        state=address.get("addressRegion") or None,
+        country=country,
+    )
+    posted_raw = str(posting.get("datePosted") or "")[:10]
+    try:
+        posted = date.fromisoformat(posted_raw) if posted_raw else None
+    except ValueError:
+        posted = None
+    employment = posting.get("employmentType")
+    job_type = (
+        get_enum_from_job_type(
+            str(employment).lower().replace("_", "").replace(" ", "")
+        )
+        if employment
+        else None
+    )
+    compensation = Compensation()
+    salary = posting.get("baseSalary")
+    if isinstance(salary, dict):
+        value = salary.get("value") if isinstance(salary.get("value"), dict) else salary
+        if isinstance(value, dict):
+            unit = str(value.get("unitText") or "").upper()
+            intervals = {
+                "YEAR": CompensationInterval.YEARLY,
+                "MONTH": CompensationInterval.MONTHLY,
+                "WEEK": CompensationInterval.WEEKLY,
+                "DAY": CompensationInterval.DAILY,
+                "HOUR": CompensationInterval.HOURLY,
+            }
+            compensation = Compensation(
+                interval=intervals.get(unit),
+                min_amount=value.get("minValue") or value.get("value"),
+                max_amount=value.get("maxValue") or value.get("value"),
+                currency=salary.get("currency"),
+            )
+    return {
+        "title": str(posting.get("title") or ""),
+        "company": str(company) if company else None,
+        "location": location,
+        "date_posted": posted,
+        "job_type": [job_type] if job_type else None,
+        **compensation.model_dump(),
+        "description_html": posting.get("description"),
     }
 
 

@@ -32,8 +32,9 @@ claude mcp add jobspy -- uvx mcp-jobspy@latest
 
 ## Tools
 
-- `search_jobs` searches the boards and returns a preview of each job with a search id. It takes JobSpy's search options (keywords, location, boards, number per board, posting age, remote, job type and more) and can save every record to a `.csv`, `.json` or `.jsonl` file.
+- `search_jobs` searches the boards and returns a preview of each job with a search id. It takes JobSpy's search options (keywords, location, boards, number per board, posting age, remote, job type and more) and can save every record to a `.csv`, `.json` or `.jsonl` file. It also takes advanced filters (`work_mode`, `seniority`, `experience_min`/`max`, `salary_min`/`max`, `required_skills`, `classification_ids`/`industry_ids`/`department_ids`, `company_names`/`company_ids`, `min_company_rating`, `deadline_within_days`, …): boards apply what their search accepts and name the rest in `warnings`, with the remainder post-filtered from returned data. See `docs/advanced-filters/` in the JobSpy repo for the per-board support matrix.
 - `get_job_details` returns the full records of chosen jobs from a search, without searching again.
+- `list_filter_options` returns a board's filter ids/labels/counts (Naukri, HelloWork, Bayt, SEEK, Glassdoor, Indeed) for use with the `*_ids` search filters.
 
 ## Proxies
 

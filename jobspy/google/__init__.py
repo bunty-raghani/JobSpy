@@ -15,7 +15,20 @@ from jobspy.model import (
     Scraper,
     ScraperInput,
 )
-from jobspy.util import RequestsRotating, create_session, extract_emails_from_text
+from jobspy.util import TLSRotating, create_session, extract_emails_from_text
+
+
+def _company_name_matches(company: str | None, names: list[str]) -> bool:
+    """Exact normalized company match; a word-boundary prefix also counts
+    (same rule as BDJobs/ZipRecruiter post-filters)."""
+
+    def norm(value: str | None) -> str:
+        return re.sub(r"[^a-z0-9]+", " ", (value or "").lower()).strip()
+
+    actual = norm(company)
+    return any(
+        actual == norm(name) or actual.startswith(norm(name) + " ") for name in names
+    )
 
 
 class Google(Scraper):
@@ -35,10 +48,30 @@ class Google(Scraper):
         """
         self.scraper_input = scraper_input
         self.scraper_input.results_wanted = min(900, scraper_input.results_wanted)
+        if scraper_input.company_names:
+            self.warn("company_names is post-filtered on exact company name")
+        for name in (
+            "seniority",
+            "classification_ids",
+            "industry_ids",
+            "department_ids",
+            "deadline_within_days",
+            "company_sizes",
+            "education",
+            "organization_types",
+            "gender",
+            "under_10_applicants",
+            "easy_apply",
+            "company_ids",
+        ):
+            if getattr(scraper_input, name):
+                self.warn(f"{name} isn't supported, ignoring it")
 
-        self.session = create_session(
-            RequestsRotating(scraper_input.proxies), scraper_input
-        )
+        # Browser-TLS session (round 18): plain requests fingerprints
+        # trip Google's bot checks fastest; impersonation at least
+        # matches the other boards. (The Jobs vertical is JS-rendered
+        # since Jan 2025 — see _get_initial_cursor_and_jobs.)
+        self.session = create_session(TLSRotating(scraper_input.proxies), scraper_input)
         try:
             forward_cursor, job_list = self._get_initial_cursor_and_jobs()
         except Exception as e:
@@ -107,10 +140,32 @@ class Google(Scraper):
         if self.scraper_input.google_search_term:
             query = self.scraper_input.google_search_term
 
-        params = {"q": query, "udm": "8"}
+        # Locale params (round 18): without hl/gl Google localizes to
+        # the egress IP's country regardless of the requested market.
+        from jobspy.indeed.constant import country_codes
+
+        gl = country_codes.get(self.scraper_input.country_indeed, "US")
+        params = {"q": query, "udm": "8", "hl": "en", "gl": gl}
         response = self.session.get(self.url, headers=headers_initial, params=params)
         if response.status_code != 200:
             self.fail(f"response status code {response.status_code}")
+            return None, []
+        # Google Jobs is JS-rendered since Jan 2025: non-browser
+        # clients get an enable-JS shell (200, no job data) or a
+        # /sorry/ CAPTCHA — name both instead of a generic failure
+        # (probed round 18; community-confirmed).
+        if "/sorry/" in response.url or "sorry/index" in response.text[:2000]:
+            self.fail(
+                "response blocked by Google CAPTCHA (/sorry/): "
+                "this address is rate-limited, use a proxy"
+            )
+            return None, []
+        if "enablejs" in response.text and "520084652" not in response.text:
+            self.fail(
+                "no job data returned: Google serves an enable-JavaScript "
+                "shell to non-browser clients (Jobs UI is JS-rendered "
+                "since Jan 2025); a browser or SERP API is required"
+            )
             return None, []
 
         pattern_fc = r'<div jsname="Yust4d"[^>]+data-async-fc="([^"]+)"'
@@ -181,6 +236,10 @@ class Google(Scraper):
 
         title = job_info[0]
         company_name = job_info[1]
+        if self.scraper_input.company_names and not _company_name_matches(
+            company_name, self.scraper_input.company_names
+        ):
+            return None
         location = city = job_info[2]
         state = country = date_posted = None
         if location and "," in location:

@@ -56,6 +56,12 @@ class JobDetails(Shared):
 class JobSearch(BaseModel):
     noOfJobs: int
     jobDetails: list[dict[str, object]] | None = None
+    # Facet clusters (citiesGid feeds deep-pagination partitions).
+    clusters: dict[str, object] | None = None
+    # Search-chain id: the web frontend echoes the previous response's
+    # sid as the `sid` param on later pages (probed in the SRP chunk
+    # round 18); scrape() mirrors that chaining.
+    sid: str | None = None
 
 
 class Place(BaseModel):
