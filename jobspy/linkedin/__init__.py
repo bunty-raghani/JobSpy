@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import random
 import re
 import time
@@ -8,6 +9,7 @@ from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 from bs4.element import Tag
+from requests import Response
 
 from jobspy.linkedin.constant import (
     currencies,
@@ -43,6 +45,38 @@ from jobspy.util import (
     get_enum_from_job_type,
     plain_converter,
 )
+
+
+def _retry_after_seconds(response: object) -> float | None:
+    """Retry-After header as seconds (delta-seconds or HTTP-date)."""
+    from email.utils import parsedate_to_datetime
+
+    raw = getattr(response, "headers", {}).get("retry-after")
+    if not raw:
+        return None
+    raw = str(raw).strip()
+    if raw.isdigit():
+        return float(raw)
+    try:
+        when = parsedate_to_datetime(raw)
+        if when is not None:
+            return max(0.0, when.timestamp() - time.time())
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+# LinkedIn throttles the guest endpoint per IP with 429 (and its
+# nonstandard 999 twin). The throttle clears after roughly a minute of
+# quiet (upstream README; re-probed 2026-12-13: paced sequential calls
+# succeed from an IP that 429s on bursts, and curl_cffi impersonation
+# fared worse than plain requests, so the transport stays requests).
+# Retries therefore escalate 5s/15s/45s — the previous flat 3-7s
+# retries exhausted inside the throttle window and gave up.
+_THROTTLE_STATUSES = {429, 999}
+_THROTTLE_WAITS = (5.0, 15.0, 45.0)
+_THROTTLE_CAP = 300.0
+
 
 # Mirrors jobspy._SENIORITY_TOKENS (kept local to avoid a circular
 # import: jobspy/__init__ imports this module first).
@@ -99,8 +133,88 @@ class LinkedIn(Scraper):
     base_url = "https://www.linkedin.com"
     delay = (3, 7)
 
+    # Process-wide rate-limit cooldown (same pattern as Naukri): the
+    # MCP server is long-lived, so a throttle seen by one scrape must
+    # stop later scrapes from hammering inside the window — they fail
+    # fast with the remaining wait instead of extending the throttle.
+    _rate_limited_until: float = 0.0
+    # Adaptive pacing state: _pace() sleeps delay * _delay_scale;
+    # throttling doubles the scale (cap 4x), sustained success relaxes
+    # it back toward 1x (community scrapers converge on the same shape).
+    _delay_scale: float = 1.0
+    _success_streak: int = 0
+
+    def _pace(self) -> None:
+        """Jittered pause between requests (pages and detail fetches)."""
+        time.sleep(random.uniform(*self.delay) * self._delay_scale)
+
+    def _note_throttle(self, wait: float) -> None:
+        until = time.time() + wait
+        if until > type(self)._rate_limited_until:
+            type(self)._rate_limited_until = until
+        self._delay_scale = min(self._delay_scale * 2, 4.0)
+        self._success_streak = 0
+
+    def _note_success(self) -> None:
+        self._success_streak += 1
+        if self._success_streak >= 10:
+            self._success_streak = 0
+            self._delay_scale = max(1.0, self._delay_scale / 2)
+
+    def _get(self, url: str, params: dict[str, str | int] | None = None) -> Response:
+        """GET with throttle-aware retries.
+
+        429/999 responses honour Retry-After (capped) or escalate
+        5s/15s/45s with jitter, and record the process-wide cooldown.
+        Other statuses go through check_status; transport errors retry
+        at the normal pace. Detail fetches degrade to {} on failure in
+        the caller, so card-level jobs survive a throttled detail page.
+        """
+        last_error: Exception | None = None
+        for attempt in range(4):
+            try:
+                response = (
+                    self.session.get(url, params=params)
+                    if params is not None
+                    else self.session.get(url)
+                )
+            except Exception as e:
+                last_error = e
+                if attempt < 3:
+                    time.sleep(random.uniform(*self.delay) * self._delay_scale)
+                continue
+            status = getattr(response, "status_code", 0)
+            if status in _THROTTLE_STATUSES:
+                wait = _retry_after_seconds(response)
+                if wait is None:
+                    wait = _THROTTLE_WAITS[min(attempt, len(_THROTTLE_WAITS) - 1)]
+                wait = min(wait * random.uniform(0.9, 1.1), _THROTTLE_CAP)
+                self._note_throttle(wait)
+                last_error = ValueError(
+                    f"response status code {status} (rate limited): retry "
+                    f"after ~{math.ceil(wait)}s (use proxies for larger searches)"
+                )
+                if attempt < 3:
+                    time.sleep(wait)
+                continue
+            check_status(response)
+            self._note_success()
+            return response
+        assert last_error is not None
+        raise last_error
+
     def scrape(self, scraper_input: ScraperInput) -> list[JobPost]:
         self.scraper_input = scraper_input
+        remaining = type(self)._rate_limited_until - time.time()
+        if remaining > 0:
+            self.fail(
+                f"response status code 429 (rate limited): retry after "
+                f"{math.ceil(remaining)}s (no request sent; use proxies "
+                "for larger searches)"
+            )
+            return []
+        self._delay_scale = 1.0
+        self._success_streak = 0
         self.session = create_session(
             RequestsRotating(scraper_input.proxies, clear_cookies=True),
             scraper_input,
@@ -144,26 +258,15 @@ class LinkedIn(Scraper):
 
         while len(job_list) < scraper_input.results_wanted and start < max_results:
             if start > first_start:
-                time.sleep(random.uniform(*self.delay))
+                self._pace()
             self.log.info(f"search page: {page}")
-            # Guest search 429s readily; retry transient failures
-            # before giving up on the board (round 14, as on BDJobs).
-            fetched = False
-            for attempt in range(3):
-                try:
-                    response = self.session.get(
-                        f"{self.base_url}/jobs-guest/jobs/api/seeMoreJobPostings/search",
-                        params={**params, "start": start},
-                    )
-                    check_status(response)
-                    fetched = True
-                    break
-                except Exception as e:
-                    if attempt == 2:
-                        self.fail(str(e))
-                    else:
-                        time.sleep(random.uniform(*self.delay))
-            if not fetched:
+            try:
+                response = self._get(
+                    f"{self.base_url}/jobs-guest/jobs/api/seeMoreJobPostings/search",
+                    params={**params, "start": start},
+                )
+            except Exception as e:
+                self.fail(str(e))
                 break
 
             soup = BeautifulSoup(response.text, "html.parser")
@@ -318,14 +421,20 @@ class LinkedIn(Scraper):
         if not raw_id.isdigit():
             self.warn(f"job '{job_id}' not found")
             return None
+        remaining = type(self)._rate_limited_until - time.time()
+        if remaining > 0:
+            self.warn(
+                f"job '{job_id}': rate limited, retry after "
+                f"~{math.ceil(remaining)}s (no request sent)"
+            )
+            return None
         self.session = create_session(
             RequestsRotating(self.scraper_input.proxies, clear_cookies=True),
             self.scraper_input,
             headers,
         )
         try:
-            response = self.session.get(f"{self.base_url}/jobs/view/{raw_id}")
-            check_status(response)
+            response = self._get(f"{self.base_url}/jobs/view/{raw_id}")
             soup = BeautifulSoup(response.text, "html.parser")
             title_tag = soup.select_one("h1.top-card-layout__title")
             title = title_tag.get_text(strip=True) if title_tag else ""
@@ -402,20 +511,15 @@ class LinkedIn(Scraper):
         """
         The job page's description, pay, logo and criteria; empty when the page can't be read
         """
-        # Detail pages 429 readily; retry transient failures before
-        # degrading to {} (round 15, as search retries).
-        response = None
-        for attempt in range(3):
-            try:
-                response = self.session.get(f"{self.base_url}/jobs/view/{job_id}")
-                check_status(response)
-                break
-            except Exception as e:
-                if attempt == 2:
-                    self.warn(f"job {job_id}: {e}")
-                    return {}
-                time.sleep(random.uniform(*self.delay))
-        assert response is not None
+        # Detail fetches are the burst source in a scrape (one per card
+        # when descriptions/filters need them), so pace them like pages;
+        # _get's throttle retries then degrade to {} (card-level job kept).
+        self._pace()
+        try:
+            response = self._get(f"{self.base_url}/jobs/view/{job_id}")
+        except Exception as e:
+            self.warn(f"job {job_id}: {e}")
+            return {}
         path = urlparse(response.url).path
         if not path.startswith("/jobs/view/"):
             self.warn(f"job {job_id}: redirected to {path}")

@@ -27,7 +27,7 @@
 pip install -U python-jobspy
 ```
 
-_Python version >= [3.10](https://www.python.org/downloads/release/python-3100/) required_
+_Python version >= [3.11.5](https://www.python.org/downloads/release/python-3115/) required_
 
 ## Usage
 
@@ -287,7 +287,7 @@ BDJobs searches Bangladesh. `location` takes a division or district, e.g. `"Dhak
 * Indeed is the best scraper currently with no rate limiting.  
 * Indeed's `date_posted` is the day a job was added to Indeed, the same date `hours_old` filters on.  
 * Most job board endpoints are capped at around 1000 jobs on a given search.  
-* LinkedIn rate limits bursts of requests with a 429, which clears within about a minute. Use proxies for larger searches.
+* LinkedIn rate limits bursts of requests with a 429, which clears within about a minute. JobSpy retries throttled LinkedIn requests with escalating backoff and pauses later scrapes during the cooldown; use proxies for larger searches.
 * Glassdoor rate limits above about 2 requests a second.
 
 ## Frequently Asked Questions
@@ -296,7 +296,7 @@ BDJobs searches Bangladesh. `location` takes a division or district, e.g. `"Dhak
 **A:** Failures and ignored options are logged as they happen, and the result's `attrs` carry the same messages so your code can read them:
 
 ```py
-jobs.attrs["errors"]    # {"linkedin": "response status code 429 (blocked: use a proxy)"}
+jobs.attrs["errors"]    # {"linkedin": "response status code 429 (rate limited): retry after ~45s (use proxies for larger searches)"}
 jobs.attrs["warnings"]  # {"bdjobs": ["job_type internship isn't supported, ignoring it"]}
 ```
 
@@ -328,6 +328,7 @@ This searches the description/title and must include software, summer, 2025, one
 
 - Wait some time between scrapes (site-dependent).
 - Try using the proxies param to change your IP address.
+- LinkedIn and Naukri retry throttled requests with backoff and short-circuit later scrapes while their cooldown runs — check `attrs["errors"]` for the retry-after wait instead of hammering the board.
 
 ---
 

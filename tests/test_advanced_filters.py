@@ -1569,6 +1569,97 @@ def test_linkedin_workplace_phrases_and_f_ea():
     assert params["f_EA"] == "true"
 
 
+def test_linkedin_throttle_retries_then_succeeds(monkeypatch):
+    # 429 then 999 (LinkedIn's throttle twin) then 200 empty page:
+    # escalating waits (5s, 15s base ±10% jitter) and a process-wide
+    # cooldown recorded — the old flat 3-7s retries exhausted inside
+    # the ~60s throttle window and failed the board.
+    import time as _time
+
+    from jobspy.linkedin import LinkedIn, _retry_after_seconds
+    from jobspy.linkedin.constant import empty_page
+
+    class _Resp:
+        def __init__(self, status_code, text="", headers=None):
+            self.status_code = status_code
+            self.text = text
+            self.headers = headers or {}
+            self.url = (
+                "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
+            )
+
+    assert _retry_after_seconds(_Resp(429, headers={"retry-after": "30"})) == 30.0
+
+    responses = [_Resp(429), _Resp(999), _Resp(200, text=empty_page)]
+    calls = []
+
+    class _Session:
+        def get(self, url, params=None):
+            calls.append(url)
+            return responses.pop(0)
+
+    sleeps = []
+    monkeypatch.setattr("jobspy.linkedin.time.sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr("jobspy.linkedin.create_session", lambda *a, **k: _Session())
+    monkeypatch.setattr(LinkedIn, "_rate_limited_until", 0.0)
+    monkeypatch.setattr(LinkedIn, "delay", (0, 0))
+    linkedin = LinkedIn()
+    assert linkedin.scrape(make_input(search_term="python", results_wanted=5)) == []
+    assert len(calls) == 3
+    assert len(sleeps) == 2
+    assert 4.0 <= sleeps[0] <= 6.0 and 13.0 <= sleeps[1] <= 17.0
+    assert LinkedIn._rate_limited_until > _time.time()
+
+
+def test_linkedin_cooldown_fails_fast(monkeypatch):
+    # Inside the cooldown window a scrape sends no request at all and
+    # fails with the remaining wait (mirrors the Naukri pattern).
+    import time as _time
+
+    from jobspy.linkedin import LinkedIn
+
+    calls = []
+
+    def _fake_create_session(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("session must not be created during cooldown")
+
+    monkeypatch.setattr("jobspy.linkedin.create_session", _fake_create_session)
+    monkeypatch.setattr(LinkedIn, "_rate_limited_until", _time.time() + 120)
+    linkedin = LinkedIn()
+    assert linkedin.scrape(make_input(search_term="python", results_wanted=5)) == []
+    assert calls == []
+
+
+def test_linkedin_detail_fetch_is_paced(monkeypatch):
+    # Detail fetches used to burst back-to-back per card; they now
+    # sleep the jittered pace first (the main mid-scrape 429 source).
+    from jobspy.linkedin import LinkedIn
+
+    class _Resp:
+        status_code = 200
+        text = "<html></html>"
+        headers = {}
+        url = "https://www.linkedin.com/jobs/view/123"
+
+    class _Session:
+        def get(self, url, params=None):
+            return _Resp()
+
+    sleeps = []
+    monkeypatch.setattr("jobspy.linkedin.time.sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr(LinkedIn, "delay", (2, 2))
+    monkeypatch.setattr(LinkedIn, "_rate_limited_until", 0.0)
+    linkedin = LinkedIn()
+    linkedin.scraper_input = make_input()
+    linkedin.session = _Session()  # type: ignore[assignment]
+    linkedin._delay_scale = 1.0
+    linkedin._success_streak = 0
+    details = linkedin._fetch_details("123")
+    assert isinstance(details, dict)
+    assert sleeps == [2.0]
+
+
 def test_naukri_sid_chaining(monkeypatch):
     # The web frontend echoes the previous response's sid on later
     # pages; scrape() must capture and re-send it (round 18).

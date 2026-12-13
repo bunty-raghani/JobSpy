@@ -13,6 +13,9 @@ dist
 # Local reference documentation (kept out of the public repo)
 /docs/
 
+# Local agent instructions (kept out of the public repo)
+/AGENTS.md
+
 # Tool caches
 .mypy_cache/
 .ruff_cache/

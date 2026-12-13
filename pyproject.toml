@@ -1,5 +1,5 @@
 [build-system]
-requires = ["poetry-core>=2.0.0,<3.0.0"]
+requires = ["poetry-core>=2.5.0,<3.0.0"]
 build-backend = "poetry.core.masonry.api"
 
 [project]
@@ -16,19 +16,26 @@ maintainers = [
 readme = "README.md"
 license = "MIT"
 keywords = ["jobs-scraper", "linkedin", "indeed", "glassdoor", "ziprecruiter", "bayt", "naukri", "bdjobs", "hellowork", "seek", "jobstreet", "jobsdb", "cli", "mcp", "mcp-server"]
-requires-python = ">=3.10"
+# >=3.11.5 because soupsieve>=4.1.5 (below) requires it; pandas 3.x
+# already requires >=3.11 (3.10 is EOL as of Oct 2026).
+requires-python = ">=3.11.5"
+# Floors are the latest stable versions verified against the test suite
+# (2026-12-13); upper bounds block unreviewed major bumps at install time.
 dependencies = [
-    "requests>=2.31.0",
-    "beautifulsoup4>=4.12.2",
-    "pandas>=2.1.2",
-    "pydantic>=2.3.0",
-    "curl_cffi>=0.16.2",
-    "markdownify>=1.1.0",
+    "requests>=2.34.2,<3.0.0",
+    "beautifulsoup4>=4.15.0,<5.0.0",
+    "pandas>=3.1.2,<4.0.0",
+    "pydantic>=2.14.4,<3.0.0",
+    "curl_cffi>=0.17.1,<1.0.0",
+    # Direct dep only to floor the transitive CSS-selector parser at the
+    # CVE-fixed releases (poetry otherwise locks 2.10 for python <3.14).
+    "soupsieve>=4.1.5,<5.0.0",
+    "markdownify>=1.2.4,<2.0.0",
 ]
 dynamic = ["classifiers"]
 
 [project.optional-dependencies]
-mcp = ["mcp>=2.3.0"]
+mcp = ["mcp>=2.3.0,<3.0.0"]
 
 [project.scripts]
 jobspy = "jobspy.cli:main"
@@ -56,9 +63,9 @@ classifiers = [
 
 [dependency-groups]
 dev = [
-    "ruff==0.16.10",
-    "mypy==2.4.0",
-    "pandas-stubs==2.3.3.260113",
+    "ruff==0.17.7",
+    "mypy==2.4.1",
+    "pandas-stubs==3.1.2.261202",
 ]
 
 [tool.ruff]
@@ -69,6 +76,6 @@ select = ["E4", "E7", "E9", "F", "I", "B", "ANN401"]
 
 [tool.mypy]
 strict = true
-python_version = "3.10"
+python_version = "3.11"
 files = ["jobspy"]
 untyped_calls_exclude = ["curl_cffi.requests.models.Response.json"]
