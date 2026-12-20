@@ -29,6 +29,70 @@ _REFERER = {"Referer": f"{base_url}/search-jobs/"}
 # job_type wire codes (site constants: BOTH 0 / FULL_TIME 1 / INTERNSHIP 2).
 _JOB_TYPE_CODES = {JobType.FULL_TIME: 1, JobType.INTERNSHIP: 2}
 
+# jobLocations is an exact match on Instahyre's own city labels (probed
+# 2026-12-21: "Bangalore" -> 4,248 jobs; "Bengaluru", "Bangalore, India"
+# and country-level "India" -> 0, with meta.location_counts echoing the
+# bad input beside the real cities). Normalize common forms before sending
+# and drop country-level input so an all-India search is not zeroed out.
+_COUNTRY_LEVEL_LOCATIONS = {"india", "bharat", "all india", "anywhere in india"}
+_LOCATION_ALIASES = {
+    "bengaluru": "Bangalore",
+    "bangalore": "Bangalore",
+    "bombay": "Mumbai",
+    "mumbai": "Mumbai",
+    "madras": "Chennai",
+    "chennai": "Chennai",
+    "new delhi": "Delhi",
+    "delhi": "Delhi",
+    "delhi ncr": "Delhi",
+    "hyderabad": "Hyderabad",
+    "pune": "Pune",
+    "remote": "Work From Home",
+    "wfh": "Work From Home",
+    "work from home": "Work From Home",
+}
+
+
+def _normalize_location(location: str | None) -> tuple[str | None, str | None]:
+    """Return the native jobLocations value and an optional warning."""
+    raw = " ".join((location or "").split())
+    if not raw:
+        return None, None
+    primary = raw.split(",")[0].strip()
+    key = " ".join(primary.split()).lower()
+    if key in _COUNTRY_LEVEL_LOCATIONS or raw.lower() in _COUNTRY_LEVEL_LOCATIONS:
+        return None, (
+            f"location '{raw}' is country-level; Instahyre filters by city, "
+            "so searching all-India locations"
+        )
+    canonical = _LOCATION_ALIASES.get(key, primary)
+    if canonical != raw:
+        return canonical, f"location '{raw}' mapped to Instahyre city '{canonical}'"
+    return canonical, None
+
+
+def _empty_location_warning(location: str, payload: object) -> str | None:
+    """Name canonical cities when an unmatched jobLocations value returns 0."""
+    if not isinstance(payload, dict):
+        return None
+    meta = payload.get("meta")
+    if not isinstance(meta, dict):
+        return None
+    counts = meta.get("location_counts")
+    if not isinstance(counts, list):
+        return None
+    valid = [
+        str(item.get("name"))
+        for item in counts
+        if isinstance(item, dict) and item.get("name") and item.get("count")
+    ][:8]
+    if not valid:
+        return None
+    return (
+        f"instahyre returned 0 jobs for location '{location}'; its filter matches "
+        f"Instahyre city labels exactly (e.g. {', '.join(valid)})"
+    )
+
 
 def _company_name_matches(company: str | None, names: list[str]) -> bool:
     """Exact normalized company match; a word-boundary prefix also counts
@@ -103,6 +167,14 @@ class Instahyre(Scraper):
             if not fetched:
                 break
             objects = payload.get("objects") or []
+            if (
+                offset == scraper_input.offset
+                and not objects
+                and "jobLocations" in params
+            ):
+                warning = _empty_location_warning(str(params["jobLocations"]), payload)
+                if warning:
+                    self.warn(warning)
             total = (payload.get("meta") or {}).get("total_count") or 0
             new_objects = [obj for obj in objects if obj.get("id") not in seen]
             seen.update(obj.get("id") for obj in objects)
@@ -124,7 +196,11 @@ class Instahyre(Scraper):
         if scraper_input.search_term:
             params["skills"] = scraper_input.search_term
         if scraper_input.location:
-            params["jobLocations"] = scraper_input.location
+            native_location, note = _normalize_location(scraper_input.location)
+            if native_location:
+                params["jobLocations"] = native_location
+            if note:
+                self.warn(note)
         # years=Y keeps jobs whose experience band admits Y years
         # (workex_min <= Y <= workex_max, probed round 18) — only an
         # exact single-year request maps natively; ranges post-filter

@@ -129,6 +129,29 @@ def _workplace_from_text(title: str, description: str | None) -> WorkMode | None
     return None
 
 
+def _salary_sanity_warning(display: str, pay: Compensation) -> str | None:
+    """Flag pay text that is almost certainly a unit-entry error on the post.
+
+    A live page displayed "₹55.00/yr - ₹70.00/yr" for a 14+ year Principal
+    role (2026-12-21); keeping the parsed figures without a warning led an
+    agent to verify the page manually. Ordinary Indian annual pay is never
+    under ₹10,000, so anything below that is surfaced in `warnings`.
+    """
+    if (
+        not display.strip()
+        or pay.currency != "INR"
+        or pay.interval != CompensationInterval.YEARLY
+        or pay.max_amount is None
+        or pay.max_amount >= 10_000
+    ):
+        return None
+    return (
+        f"LinkedIn shows salary as '{display.strip()}', which is implausibly low "
+        "per year and is likely a unit-entry error on the posting — verify the "
+        "pay band with the recruiter"
+    )
+
+
 class LinkedIn(Scraper):
     base_url = "https://www.linkedin.com"
     delay = (3, 7)
@@ -540,7 +563,11 @@ class LinkedIn(Scraper):
             else None
         )
         job_level = criteria(soup, "Seniority level")
-        pay = self._parse_salary(salary_tag.get_text() if salary_tag else "")
+        salary_text = salary_tag.get_text() if salary_tag else ""
+        pay = self._parse_salary(salary_text)
+        sanity_warning = _salary_sanity_warning(salary_text, pay)
+        if sanity_warning:
+            self.warn(f"job {job_id}: {sanity_warning}")
         source = None
         if pay == Compensation() and self.scraper_input.country_indeed == Country.USA:
             pay, source = self._guess_salary(plain_converter(html)), "description"

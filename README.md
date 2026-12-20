@@ -13,7 +13,7 @@
 
 **JobSpy** is a job scraping library that aggregates jobs from popular job boards with one tool:
 
-- Scrapes job postings from **LinkedIn**, **Indeed**, **ZipRecruiter**, **Glassdoor**, **SEEK** (with **JobStreet** & **Jobsdb**), **Naukri**, **HelloWork**, **Bayt** & **BDJobs** concurrently (plus opt-in **Wellfound**, **Hirist** and **CutShort** via `site_name`)
+- Scrapes job postings from **LinkedIn**, **Indeed**, **ZipRecruiter**, **Glassdoor**, **SEEK** (with **JobStreet** & **Jobsdb**), **Naukri**, **HelloWork**, **Bayt** & **BDJobs** concurrently (plus opt-in **Wellfound**, **Hirist**, **CutShort**, **Google Careers** and **Instahyre** via `site_name`; **Google Jobs** is opt-in but currently live-blocked because Google serves a JS-only shell to non-browser clients)
 - Aggregates the job postings in a dataframe
 - Proxy support to bypass blocking
 
@@ -319,7 +319,10 @@ This searches the description/title and must include software, summer, 2025, one
 ---
 
 **Q: No results when using "google"?**  
-**A:** Google Jobs is currently unavailable.
+**A:** Google Jobs is currently unavailable: google.com serves a JavaScript-only shell to non-browser clients (since Jan 2025), so this library cannot return rows within its no-browser/no-paid-API constraints. Use the other boards or the separate `google_careers` board (Google's own jobs).
+
+**Q: Instahyre returns no jobs with `location="India"`?**  
+**A:** Fixed 2026-12-21. Instahyre's `jobLocations` filter matches its own city labels exactly (`Bangalore` works; `India`, `Bengaluru` and `Bangalore, India` returned 0). Country-level `India` is now omitted for an all-India search, common aliases/comma forms are mapped, and a location that still returns 0 gets a warning listing valid city labels.
 
 ---
 

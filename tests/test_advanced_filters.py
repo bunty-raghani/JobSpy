@@ -1548,6 +1548,65 @@ def test_instahyre_params_and_process(monkeypatch):
     )
 
 
+def test_instahyre_location_normalization_and_empty_warning():
+    # jobLocations is an exact match on Instahyre city labels (probed
+    # 2026-12-21: Bangalore -> 4,248; Bengaluru / Bangalore, India / India
+    # -> 0). Country-level India must not zero the search; aliases map.
+    from jobspy.instahyre import Instahyre, _empty_location_warning
+
+    insta = Instahyre()
+    params = params_of(insta, search_term="Java", location="India")
+    assert "jobLocations" not in params
+    assert any("all-India" in warning for warning in insta.warnings)
+    assert params_of(Instahyre(), location="Bangalore")["jobLocations"] == "Bangalore"
+    insta = Instahyre()
+    params = params_of(insta, location="Bengaluru, Karnataka, India")
+    assert params["jobLocations"] == "Bangalore"
+    assert any("mapped to Instahyre city 'Bangalore'" in w for w in insta.warnings)
+    assert (
+        params_of(Instahyre(), location="Bangalore, India")["jobLocations"]
+        == "Bangalore"
+    )
+    assert params_of(Instahyre(), location="Delhi NCR")["jobLocations"] == "Delhi"
+    assert params_of(Instahyre(), location="Remote")["jobLocations"] == "Work From Home"
+    warning = _empty_location_warning(
+        "Atlantis",
+        {
+            "objects": [],
+            "meta": {
+                "total_count": 0,
+                "location_counts": [
+                    {"name": "Atlantis", "count": 0},
+                    {"name": "Bangalore", "count": 4248},
+                    {"name": "Hyderabad", "count": 1409},
+                ],
+            },
+        },
+    )
+    assert warning is not None
+    assert "Atlantis" in warning and "Bangalore, Hyderabad" in warning
+    assert _empty_location_warning("X", {"objects": [], "meta": {}}) is None
+
+
+def test_linkedin_salary_sanity_warning():
+    # A live LinkedIn page displayed "₹55.00/yr - ₹70.00/yr" for a 14+
+    # year Principal role (2026-12-21): parse correctly, but flag it so
+    # agents don't need to open the page to notice the unit error.
+    from jobspy.linkedin import _salary_sanity_warning
+
+    linkedin = LinkedIn()
+    bad = "₹55.00/yr - ₹70.00/yr"
+    pay = linkedin._parse_salary(bad)
+    assert pay.min_amount == 55.0 and pay.max_amount == 70.0
+    warning = _salary_sanity_warning(bad, pay)
+    assert warning is not None and "unit-entry error" in warning
+    normal = "₹15,00,000.00/yr - ₹25,00,000.00/yr"
+    assert _salary_sanity_warning(normal, linkedin._parse_salary(normal)) is None
+    usd = "$117,000.00/yr - $234,000.00/yr"
+    assert _salary_sanity_warning(usd, linkedin._parse_salary(usd)) is None
+    assert _salary_sanity_warning("", pay) is None
+
+
 def test_linkedin_workplace_phrases_and_f_ea():
     from jobspy.linkedin import LinkedIn, _workplace_from_text
 
